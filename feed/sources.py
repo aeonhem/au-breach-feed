@@ -24,7 +24,7 @@ PUBLISHERS = [(n, u, n in {"DataBreaches.net", "Infosecurity Magazine"}) for n, 
     ("IT Brief Australia", "https://itbrief.com.au/feed", False),
     ("SecurityBrief Australia", "https://securitybrief.com.au/feed", False),
 ]
-# Two OR-queries, run one at a time: Google News answers HTTP 429 to parallel requests.
+# Google News requests run one at a time: it answers HTTP 429 to parallel requests.
 GNEWS_QUERIES = ["(cyber attack OR hackers OR ransomware OR cyberattack) Australia",
                  "(data breach OR scam alert OR hacked) Australia"]
 GNEWS_URL = "https://news.google.com/rss/search?q={q}+when:2d&hl=en-AU&gl=AU&ceid=AU:en"
@@ -32,10 +32,10 @@ VIDEO = [
     ("ABC News (Australia)", "https://www.youtube.com/feeds/videos.xml?channel_id=UCVgO39Bk5sMo66-6o6Spn6Q"),
     ("9 News Australia", "https://www.youtube.com/feeds/videos.xml?channel_id=UCIYLOcEUX6TbBo7HQVF2PKA"),
 ]
-OFFICIAL = [
-    ("ACSC alerts", "https://www.cyber.gov.au/rss/alerts"),
-    ("ACSC news", "https://www.cyber.gov.au/rss/news"),
-]
+# cyber.gov.au times out from GitHub runners, so ACSC alerts and news come through Google News.
+ACSC_URL = "https://news.google.com/rss/search?q=site:cyber.gov.au+when:7d&hl=en-AU&gl=AU&ceid=AU:en"
+GOOGLE = ([(f"Google News {n}", GNEWS_URL.format(q=quote_plus(q)), "news", True)
+           for n, q in enumerate(GNEWS_QUERIES, 1)] + [("ACSC", ACSC_URL, "official", False)])
 CLAIMS_URL = "https://api.ransomware.live/v2/recentvictims"
 
 _TAGS = re.compile(r"<[^>]+>")
@@ -94,7 +94,8 @@ def parse_feed(content, source, kind, needs_au, split_publisher=False):
             pub = (e.get("source") or {}).get("title")
             if pub and title.endswith(" - " + pub):
                 title = title[: -len(pub) - 3]
-            src = pub or source
+            if kind != "official":
+                src = pub or source
         out.append(make(title, link, src, kind, when, summary))
     return out
 
@@ -119,20 +120,11 @@ def fetch_all(get=http_get, sleep=time.sleep):
     """Return (items, health). health: one row per source with ok, count and error."""
     jobs = [(n, u, "news", au, False) for n, u, au in PUBLISHERS]
     jobs += [(n, u, "video", False, False) for n, u in VIDEO]
-    jobs += [(n, u, "official", False, False) for n, u in OFFICIAL]
     def run(job):
         name, url, kind, needs_au, split = job
-        # cyber.gov.au often times out from GitHub runners: give official feeds 3 tries of 60 s.
-        tries, wait = (3, 60) if kind == "official" else (1, 30)
         try:
-            for attempt in range(tries):
-                try:
-                    r = get(url, timeout=wait)
-                    r.raise_for_status()
-                    break
-                except Exception:
-                    if attempt == tries - 1:
-                        raise
+            r = get(url, timeout=30)
+            r.raise_for_status()
             got = parse_feed(r.content, name, kind, needs_au, split)
             return got, {"name": name, "kind": kind, "ok": True, "count": len(got)}
         except Exception as exc:
@@ -143,10 +135,10 @@ def fetch_all(get=http_get, sleep=time.sleep):
         for got, row in pool.map(run, jobs):
             items += got
             health.append(row)
-    for n, q in enumerate(GNEWS_QUERIES, 1):
-        if n > 1:
+    for n, (name, url, kind, needs_au) in enumerate(GOOGLE):
+        if n:
             sleep(2)
-        got, row = run((f"Google News {n}", GNEWS_URL.format(q=quote_plus(q)), "news", True, True))
+        got, row = run((name, url, kind, needs_au, True))
         items += got
         health.append(row)
     try:

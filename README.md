@@ -1,6 +1,6 @@
 # AU breach feed
 
-A live feed of Australian cyber-security news, official Australian Cyber Security Centre alerts,
+A live feed of Australian cyber-security news, Australian Cyber Security Centre alerts (found through Google News),
 and ransomware leak-site claims that name Australian organisations. A GitHub Actions job refreshes it
 every 15 minutes and publishes `feed.json` to https://au-breach-feed.pages.dev/feed.json.
 The AU breach tracker site (https://au-breach-tracker.pages.dev/) reads this file.

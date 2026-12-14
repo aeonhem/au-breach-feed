@@ -153,11 +153,11 @@ def make_get(calls, fail=(), claims=None):
 def test_fetch_all_sleeps_between_google_queries_and_runs_all():
     calls, naps = [], []
     items, health = sources.fetch_all(get=make_get(calls), sleep=naps.append)
-    assert naps == [2]  # two queries, one pause between them
-    assert sum("news.google.com" in u for u in calls) == 2
+    assert naps == [2, 2]  # three Google requests, a pause before each one after the first
+    assert sum("news.google.com" in u for u in calls) == 3
     names = [h["name"] for h in health]
-    assert names[-3:] == ["Google News 1", "Google News 2", "ransomware.live"]
-    assert len(health) == len(sources.PUBLISHERS) + len(sources.VIDEO) + len(sources.OFFICIAL) + 3
+    assert names[-4:] == ["Google News 1", "Google News 2", "ACSC", "ransomware.live"]
+    assert len(health) == len(sources.PUBLISHERS) + len(sources.VIDEO) + 4
     assert all(h["ok"] for h in health) and items
 
 
@@ -169,7 +169,7 @@ def test_fetch_all_one_failure_does_not_stop_others():
     assert set(bad) == {"Crikey", "Google News 1"}
     assert bad["Crikey"]["count"] == 0 and "boom" in bad["Crikey"]["error"]
     assert sum(h["ok"] for h in health) == len(health) - 2
-    assert naps == [2]  # second query still ran
+    assert naps == [2, 2]  # second query still ran
 
 
 def test_fetch_all_claims_failure_and_http_error():
@@ -363,32 +363,24 @@ def test_load_previous_local_and_live(tmp_path, monkeypatch):
     assert feedmain.load_previous(get) == {"items": [2]}
 
 
-def test_official_feeds_retry_then_succeed_or_fail():
-    seen = {}
 
-    def get(url, timeout=0):
-        if "cyber.gov.au" in url:
-            seen.setdefault(url, []).append(timeout)
-            if "alerts" in url and len(seen[url]) < 3:
-                raise RuntimeError("timeout")
-            if "news" in url:
-                raise RuntimeError("timeout")
-        if "ransomware.live" in url:
-            return Resp(data=[])
-        return Resp(rss())
-    _, health = sources.fetch_all(get=get, sleep=lambda s: None)
-    row = {h["name"]: h for h in health}
-    assert row["ACSC alerts"]["ok"] and not row["ACSC news"]["ok"]
-    assert all(v == [60, 60, 60] for v in seen.values())
+def test_acsc_via_google_news_keeps_all_and_labels_acsc():
+    c = (b"<?xml version='1.0'?><rss version='2.0'><channel><title>x</title><item>"
+         b"<title>Critical vulnerability in Example - Cyber.gov.au</title><link>http://g/1</link>"
+         b"<pubDate>Mon, 14 Dec 2026 01:00:00 GMT</pubDate><source url='https://www.cyber.gov.au'>Cyber.gov.au</source>"
+         b"</item></channel></rss>")
+    it = sources.parse_feed(c, "ACSC", "official", False, split_publisher=True)[0]
+    assert it["title"] == "Critical vulnerability in Example" and it["source"] == "ACSC"
+    assert it["kind"] == "official" and "official" in it["tags"]
+    assert "site%3Acyber.gov.au" in sources.ACSC_URL or "site:cyber.gov.au" in sources.ACSC_URL
 
 
-def test_news_feeds_try_once():
+def test_every_source_tries_once():
     calls = []
 
     def get(url, timeout=0):
-        calls.append((url, timeout))
-        if "crikey" in url:
-            raise RuntimeError("boom")
-        return Resp(data=[]) if "ransomware.live" in url else Resp(rss())
-    sources.fetch_all(get=get, sleep=lambda s: None)
-    assert [t for u, t in calls if "crikey" in u] == [30]
+        calls.append(url)
+        raise RuntimeError("down")
+    _, health = sources.fetch_all(get=get, sleep=lambda s: None)
+    assert len(calls) == len(set(calls)) == len(health)
+    assert not any(h["ok"] for h in health)
