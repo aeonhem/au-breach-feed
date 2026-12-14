@@ -30,5 +30,9 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          npx --yes wrangler@4 pages project create au-breach-feed --production-branch=main || true
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "Cloudflare secrets missing - skipping deploy"
+            exit 0
+          fi
+          npx --yes wrangler@4 pages project list | grep -q au-breach-feed || npx --yes wrangler@4 pages project create au-breach-feed --production-branch=main
           npx --yes wrangler@4 pages deploy out --project-name=au-breach-feed --branch=main --commit-dirty=true
