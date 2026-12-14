@@ -85,6 +85,9 @@ def main():
     (OUT_DIR / "_headers").write_text(HEADERS, encoding="utf-8")
     bad = [h["name"] for h in feed["health"] if not h["ok"]]
     log.info("feed: %d new fetched, %d kept; failed: %s", len(new), len(items), bad or "none")
+    for h in feed["health"]:
+        if not h["ok"]:
+            log.warning("feed: %s failed: %s", h["name"], h.get("error", "?"))
     return 0
 
 
