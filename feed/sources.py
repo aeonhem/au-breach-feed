@@ -21,7 +21,6 @@ PUBLISHERS = [(n, u, n in {"DataBreaches.net", "Infosecurity Magazine"}) for n, 
     ("BleepingComputer", "https://www.bleepingcomputer.com/feed/", True),
     ("The Register", "https://www.theregister.com/security/headlines.atom", True),
     ("Crikey", "https://www.crikey.com.au/feed/", False),
-    ("InnovationAus", "https://www.innovationaus.com/feed/", False),
     ("IT Brief Australia", "https://itbrief.com.au/feed", False),
     ("SecurityBrief Australia", "https://securitybrief.com.au/feed", False),
 ]
@@ -123,9 +122,17 @@ def fetch_all(get=http_get, sleep=time.sleep):
     jobs += [(n, u, "official", False, False) for n, u in OFFICIAL]
     def run(job):
         name, url, kind, needs_au, split = job
+        # cyber.gov.au often times out from GitHub runners: give official feeds 3 tries of 60 s.
+        tries, wait = (3, 60) if kind == "official" else (1, 30)
         try:
-            r = get(url, timeout=30)
-            r.raise_for_status()
+            for attempt in range(tries):
+                try:
+                    r = get(url, timeout=wait)
+                    r.raise_for_status()
+                    break
+                except Exception:
+                    if attempt == tries - 1:
+                        raise
             got = parse_feed(r.content, name, kind, needs_au, split)
             return got, {"name": name, "kind": kind, "ok": True, "count": len(got)}
         except Exception as exc:

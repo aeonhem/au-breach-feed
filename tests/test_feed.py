@@ -361,3 +361,34 @@ def test_load_previous_local_and_live(tmp_path, monkeypatch):
     def get(url, timeout=0):
         raise AssertionError("must not hit the network when the local file is good")
     assert feedmain.load_previous(get) == {"items": [2]}
+
+
+def test_official_feeds_retry_then_succeed_or_fail():
+    seen = {}
+
+    def get(url, timeout=0):
+        if "cyber.gov.au" in url:
+            seen.setdefault(url, []).append(timeout)
+            if "alerts" in url and len(seen[url]) < 3:
+                raise RuntimeError("timeout")
+            if "news" in url:
+                raise RuntimeError("timeout")
+        if "ransomware.live" in url:
+            return Resp(data=[])
+        return Resp(rss())
+    _, health = sources.fetch_all(get=get, sleep=lambda s: None)
+    row = {h["name"]: h for h in health}
+    assert row["ACSC alerts"]["ok"] and not row["ACSC news"]["ok"]
+    assert all(v == [60, 60, 60] for v in seen.values())
+
+
+def test_news_feeds_try_once():
+    calls = []
+
+    def get(url, timeout=0):
+        calls.append((url, timeout))
+        if "crikey" in url:
+            raise RuntimeError("boom")
+        return Resp(data=[]) if "ransomware.live" in url else Resp(rss())
+    sources.fetch_all(get=get, sleep=lambda s: None)
+    assert [t for u, t in calls if "crikey" in u] == [30]
