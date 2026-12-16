@@ -8,10 +8,12 @@ export default {
       console.log("GH_TOKEN secret missing - nothing sent");
       return;
     }
+    const t = env.GH_TOKEN;
+    console.log(`token shape: len=${t.length} pat=${t.trim().startsWith("github_pat_")} badchars=${/[^A-Za-z0-9_]/.test(t.trim())} edgespace=${t !== t.trim()}`);
     const res = await fetch(URL, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.GH_TOKEN}`,
+        Authorization: `Bearer ${env.GH_TOKEN.trim()}`,
         Accept: "application/vnd.github+json",
         "User-Agent": "au-breach-feed-trigger",
         "X-GitHub-Api-Version": "2022-11-28",
@@ -20,7 +22,8 @@ export default {
     });
     // 204 = started. Anything else is logged and fails the cron event.
     if (res.status !== 204) {
-      throw new Error(`dispatch failed: ${res.status} ${await res.text()}`);
+      const hdr = ["content-type", "x-github-request-id", "server"].map((h) => `${h}=${res.headers.get(h)}`).join(" ");
+      throw new Error(`dispatch failed: ${res.status} ${hdr} ${await res.text()}`);
     }
     console.log("feed dispatched");
   },
