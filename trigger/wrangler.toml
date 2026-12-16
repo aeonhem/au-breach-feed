@@ -1,11 +1,14 @@
-# Cloud trigger for the feed. Runs every 15 minutes, even when Julian's PC is off.
+# Cloud trigger. Starts GitHub workflows on time, even when Julian's PC is off.
+#   */15 * * * *   -> au-breach-feed  feed.yml     (live feed)
+#   17 */12 * * *  -> au-breach-tracker collect.yml (12-hour tracker: 10:17 am and 10:17 pm Gold Coast)
+# Cron times are UTC. Keep this list in step with JOBS in worker.js.
 name = "au-breach-feed-trigger"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = false   # no public URL: cron only
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["*/15 * * * *", "17 */12 * * *"]
 
 [observability]
 enabled = true
