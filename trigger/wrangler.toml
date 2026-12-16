@@ -6,3 +6,6 @@ workers_dev = false   # no public URL: cron only
 
 [triggers]
 crons = ["*/15 * * * *"]
+
+[observability]
+enabled = true
