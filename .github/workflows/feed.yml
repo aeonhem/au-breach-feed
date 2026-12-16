@@ -36,4 +36,9 @@ jobs:
             exit 0
           fi
           npx --yes wrangler@4 pages project list | grep -q au-breach-feed || npx --yes wrangler@4 pages project create au-breach-feed --production-branch=main
-          npx --yes wrangler@4 pages deploy out --project-name=au-breach-feed --branch=main --commit-dirty=true
+          # Cloudflare's API sometimes answers 503 for a moment: try 3 times.
+          for n in 1 2 3; do
+            npx --yes wrangler@4 pages deploy out --project-name=au-breach-feed --branch=main --commit-dirty=true && exit 0
+            echo "deploy try $n failed"; sleep $((n * 15))
+          done
+          exit 1
