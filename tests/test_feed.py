@@ -153,11 +153,13 @@ def make_get(calls, fail=(), claims=None):
 def test_fetch_all_sleeps_between_google_queries_and_runs_all():
     calls, naps = [], []
     items, health = sources.fetch_all(get=make_get(calls), sleep=naps.append)
-    assert naps == [2, 2]  # three Google requests, a pause before each one after the first
-    assert sum("news.google.com" in u for u in calls) == 3
+    assert naps == [2, 2, 2, 2]  # five Google requests (4 queries + ACSC), a pause before each after the first
+    assert sum("news.google.com" in u for u in calls) == 5
     names = [h["name"] for h in health]
-    assert names[-4:] == ["Google News 1", "Google News 2", "ACSC", "ransomware.live"]
-    assert len(health) == len(sources.PUBLISHERS) + len(sources.VIDEO) + 4
+    assert names[-7:] == ["Google News 1", "Google News 2", "Google News 3", "Google News 4", "ACSC",
+                          "ransomware.live", "ransomware.live AU"]
+    assert len(health) == len(sources.PUBLISHERS) + len(sources.VIDEO) + 7
+    assert sum(sources.CLAIMS_URL == u for u in calls) == 1 and sum(sources.CLAIMS_AU_URL == u for u in calls) == 1
     assert all(h["ok"] for h in health) and items
 
 
@@ -169,7 +171,7 @@ def test_fetch_all_one_failure_does_not_stop_others():
     assert set(bad) == {"Crikey", "Google News 1"}
     assert bad["Crikey"]["count"] == 0 and "boom" in bad["Crikey"]["error"]
     assert sum(h["ok"] for h in health) == len(health) - 2
-    assert naps == [2, 2]  # second query still ran
+    assert naps == [2, 2, 2, 2]  # later queries still ran
 
 
 def test_fetch_all_claims_failure_and_http_error():
@@ -178,9 +180,11 @@ def test_fetch_all_claims_failure_and_http_error():
             return Resp(fail=True)
         return Resp(rss())
     _, health = sources.fetch_all(get=get, sleep=lambda s: None)
-    row = health[-1]
-    assert row["name"] == "ransomware.live" and row["ok"] is False and "HTTP 500" in row["error"]
-    assert all(h["ok"] for h in health[:-1])
+    rows = health[-2:]
+    assert [r["name"] for r in rows] == ["ransomware.live", "ransomware.live AU"]
+    for row in rows:
+        assert row["ok"] is False and row["count"] == 0 and "HTTP 500" in row["error"]
+    assert all(h["ok"] for h in health[:-2])
 
 
 def test_fetch_all_claims_items():
@@ -188,7 +192,9 @@ def test_fetch_all_claims_items():
               {"country": "US", "victim": "Z", "group": "g", "discovered": "2026-12-14 01:00:00"}]
     items, health = sources.fetch_all(get=make_get([], claims=claims), sleep=lambda s: None)
     got = [i for i in items if i["kind"] == "claim"]
-    assert len(got) == 1 and health[-1]["count"] == 1
+    # both claim URLs return the same row: it is counted once, by the first URL
+    assert len(got) == 1 and health[-2]["count"] == 1 and health[-1]["count"] == 0
+    assert health[-2]["ok"] and health[-1]["ok"]
 
 
 # ---- telemetry
@@ -338,10 +344,11 @@ def test_title_key():
 
 
 # ---- load_previous
-def test_load_previous_bad_json_falls_back_to_live(tmp_path, monkeypatch):
+def test_load_previous_bad_local_json_non_dict_live_exits(tmp_path, monkeypatch):
     monkeypatch.setattr(feedmain, "OUT_DIR", tmp_path)
     (tmp_path / "feed.json").write_text("{not json", encoding="utf-8")
-    assert feedmain.load_previous(lambda u, timeout=0: Resp(data=["not a dict"])) == {}
+    with pytest.raises(SystemExit):
+        feedmain.load_previous(lambda u, timeout=0: Resp(data=["not a dict"]))
 
 
 def test_load_previous_bad_json_everywhere(tmp_path, monkeypatch):
@@ -349,8 +356,12 @@ def test_load_previous_bad_json_everywhere(tmp_path, monkeypatch):
 
     def get(url, timeout=0):
         raise RuntimeError("offline")
-    assert feedmain.load_previous(get) == {}
-    assert feedmain.load_previous(lambda u, timeout=0: Resp(data=ValueError("bad"))) == {}
+    with pytest.raises(SystemExit):
+        feedmain.load_previous(get)
+    with pytest.raises(SystemExit):
+        feedmain.load_previous(lambda u, timeout=0: Resp(data=ValueError("bad")))
+    with pytest.raises(SystemExit):
+        feedmain.load_previous(lambda u, timeout=0: Resp(fail=True))  # HTTP 500 is not a fresh start
 
 
 def test_load_previous_local_and_live(tmp_path, monkeypatch):
@@ -384,3 +395,154 @@ def test_every_source_tries_once():
     _, health = sources.fetch_all(get=get, sleep=lambda s: None)
     assert len(calls) == len(set(calls)) == len(health)
     assert not any(h["ok"] for h in health)
+
+
+# ---- new behaviour (live fetch, claims, AU context)
+class Resp404(Resp):
+    status_code = 404
+
+    def raise_for_status(self):
+        raise RuntimeError("HTTP 404")
+
+
+def test_load_previous_live_url_has_cache_buster(tmp_path, monkeypatch):
+    monkeypatch.setattr(feedmain, "OUT_DIR", tmp_path)
+    seen = []
+
+    def get(url, timeout=0):
+        seen.append(url)
+        return Resp(data={"items": []})
+    feedmain.load_previous(get)
+    base, _, q = seen[0].partition("?t=")
+    assert base == feedmain.LIVE_URL and q.isdigit()
+    assert abs(int(q) - int(__import__("time").time())) < 60
+
+
+def test_load_previous_404_starts_fresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(feedmain, "OUT_DIR", tmp_path)
+    assert feedmain.load_previous(lambda u, timeout=0: Resp404()) == {}
+
+
+def test_load_previous_status_200_and_missing_status_ok(tmp_path, monkeypatch):
+    monkeypatch.setattr(feedmain, "OUT_DIR", tmp_path)
+
+    class R200(Resp):
+        status_code = 200
+    assert feedmain.load_previous(lambda u, timeout=0: R200(data={"a": 1})) == {"a": 1}
+    assert feedmain.load_previous(lambda u, timeout=0: Resp(data={"b": 2})) == {"b": 2}  # no status_code
+
+
+def test_load_previous_other_status_exits(tmp_path, monkeypatch):
+    monkeypatch.setattr(feedmain, "OUT_DIR", tmp_path)
+
+    class R503(Resp):
+        status_code = 503
+
+        def raise_for_status(self):
+            raise RuntimeError("HTTP 503")
+    with pytest.raises(SystemExit) as e:
+        feedmain.load_previous(lambda u, timeout=0: R503())
+    assert "not deploying" in str(e.value)
+
+
+def test_load_previous_local_wins_without_fetch(tmp_path, monkeypatch):
+    monkeypatch.setattr(feedmain, "OUT_DIR", tmp_path)
+    (tmp_path / "feed.json").write_text('{"items": [3]}', encoding="utf-8")
+
+    def get(url, timeout=0):
+        raise AssertionError("no fetch expected")
+    assert feedmain.load_previous(get) == {"items": [3]}
+
+
+def test_gnews_queries_shape():
+    assert len(sources.GNEWS_QUERIES) == 4
+    assert [au for _, au in sources.GNEWS_QUERIES] == [False, False, False, True]
+    assert "cyberdaily" in sources.GNEWS_QUERIES[3][0]
+    google = [g for g in sources.GOOGLE if g[0].startswith("Google News")]
+    assert [g[3] for g in google] == [False, False, False, True]
+
+
+CLAIM_NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+
+
+def test_parse_claims_countryvictims_shape():
+    rows = [{"post_title": "Acme Pty Ltd", "group_name": "akira", "country": "AU",
+             "discovered": "2026-12-14T08:20:35.812571+00:00"}]
+    out = sources.parse_claims(rows, now=CLAIM_NOW)
+    assert len(out) == 1
+    assert out[0]["title"] == "akira claims to have hit Acme Pty Ltd"
+    assert out[0]["published"] == "2026-12-14T08:20:35Z"
+    assert out[0]["url"] == "https://www.ransomware.live/group/akira#Acme+Pty+Ltd"
+    assert out[0]["kind"] == "claim" and out[0]["severity"] == "high"
+
+
+def test_parse_claims_drops_old_rows_keeps_boundary():
+    rows = [{"country": "AU", "victim": "Old", "group": "g", "discovered": "2026-11-13 11:59:59"},
+            {"country": "AU", "victim": "Edge", "group": "g", "discovered": "2026-11-14 12:00:00"},
+            {"country": "AU", "victim": "New", "group": "g", "discovered": "2026-12-13 12:00:00"}]
+    out = sources.parse_claims(rows, now=CLAIM_NOW)
+    assert [i["title"] for i in out] == ["g claims to have hit Edge", "g claims to have hit New"]
+    assert sources.CLAIMS_DAYS == 30
+
+
+def test_parse_claims_au_website_with_empty_country():
+    rows = [{"country": "", "victim": "Acme", "group": "g", "website": "acme.com.au", "discovered": "2026-12-14 01:00:00"},
+            {"victim": "Beta", "group": "g", "domain": "BETA.org.au/", "discovered": "2026-12-14 01:00:00"},
+            {"country": None, "victim": "Gamma", "group": "g", "website": "gamma.com", "discovered": "2026-12-14 01:00:00"},
+            {"country": "US", "victim": "Delta", "group": "g", "website": "delta.com.au", "discovered": "2026-12-14 01:00:00"},
+            {"victim": "Epsilon", "group": "g", "discovered": "2026-12-14 01:00:00"}]
+    out = sources.parse_claims(rows, now=CLAIM_NOW)
+    assert [i["title"] for i in out] == ["g claims to have hit Acme", "g claims to have hit Beta"]
+
+
+def test_fetch_all_dedupes_claims_across_two_urls():
+    row = {"country": "AU", "victim": "Acme", "group": "g", "discovered": "2026-12-14 01:00:00"}
+    other = {"post_title": "Other", "group_name": "h", "country": "AU", "discovered": "2026-12-14 02:00:00"}
+
+    def get(url, timeout=0):
+        if url == sources.CLAIMS_URL:
+            return Resp(data=[row])
+        if url == sources.CLAIMS_AU_URL:
+            return Resp(data=[row, other])
+        return Resp(rss())
+    items, health = sources.fetch_all(get=get, sleep=lambda s: None)
+    got = [i for i in items if i["kind"] == "claim"]
+    assert sorted(i["title"] for i in got) == ["g claims to have hit Acme", "h claims to have hit Other"]
+    assert len({i["id"] for i in got}) == 2
+    assert (health[-2]["count"], health[-1]["count"]) == (1, 1)
+
+
+def test_fetch_all_one_claim_url_fails_other_still_used():
+    row = {"country": "AU", "victim": "Acme", "group": "g", "discovered": "2026-12-14 01:00:00"}
+
+    def get(url, timeout=0):
+        if url == sources.CLAIMS_URL:
+            raise RuntimeError("down")
+        if url == sources.CLAIMS_AU_URL:
+            return Resp(data=[row])
+        return Resp(rss())
+    items, health = sources.fetch_all(get=get, sleep=lambda s: None)
+    assert health[-2]["ok"] is False and "down" in health[-2]["error"]
+    assert health[-1]["ok"] is True and health[-1]["count"] == 1
+    assert len([i for i in items if i["kind"] == "claim"]) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "QLD council hit by ransomware", "Ransomware attack on Qld hospital", "Vic government data breach",
+    "Hackers hit WA health", "SA Health ransomware", "TAS ransomware attack", "ACT Government hacked",
+    "NT hospital data breach", "ATO phishing scam alert", "AFP warns of scam", "NAB customers hit by scam",
+    "ANZ data breach", "ASX hacked", "NDIS provider ransomware", "Ransomware hits Gold Coast clinic",
+    "Medicare data leak", "Westpac scam alert", "Tasmania ransomware", "Centrelink phishing",
+])
+def test_au_context_matches_new_terms(text):
+    assert tags.is_relevant(text, needs_au=True), text
+
+
+@pytest.mark.parametrize("text", [
+    "hackers act fast", "Ransomware gang will act soon", "Hackers sa", "ransomware in the nt of it",
+    "ransomware vic", "hackers wa", "ransomware tas", "ransomware qld", "ransomware ato", "hackers nab data",
+    "Hackers anz", "hackers asx", "hackers ndis", "hackers afp", "Hackers ACTION", "Ransomware SAFE",
+])
+def test_au_context_ignores_lowercase_short_words(text):
+    assert not tags.is_relevant(text, needs_au=True), text
+    assert tags.is_relevant(text, needs_au=False)

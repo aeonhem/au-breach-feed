@@ -20,7 +20,12 @@ NEWS_FEEDS = [
 AU_CONTEXT = re.compile(
     r"\bAustralia|\bAustralian|\bAU\b|Sydney|Melbourne|Brisbane|Perth|Adelaide|Canberra|Hobart|Darwin|"
     r"\bNSW\b|Victoria\b|Queensland|\bOAIC\b|\bACSC\b|\bASD\b|Pty|\.au\b|Services Australia|Medibank|Optus|"
-    r"Qantas|Telstra|Woolworths|Coles|council|TPG|Latitude|Western Sydney|ANU\b", re.I)
+    r"Qantas|Telstra|Woolworths|Coles|council|TPG|Latitude|Western Sydney|ANU\b|"
+    r"New South Wales|Tasmania|Northern Territory|Gold Coast|Sunshine Coast|Newcastle|Geelong|Wollongong|"
+    r"Townsville|Cairns|Launceston|Ballarat|Toowoomba|Centrelink|Medicare|myGov|Home Affairs|APRA\b|ASIC\b|"
+    r"Westpac|Commonwealth Bank|Bendigo Bank|Suncorp|Bunnings|Kmart Australia|"
+    # Short codes only in capitals, so "act", "sa" and "nt" in normal words do not match.
+    r"(?-i:\b(?:QLD|Qld|VIC|Vic|WA|SA|TAS|Tas|ACT|NT|ATO|AFP|NAB|ANZ|ASX|NDIS)\b)", re.I)
 
 
 def http_get(url, **kw):

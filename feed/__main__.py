@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -34,13 +35,19 @@ def load_previous(get=http_get):
         except ValueError:
             pass
     try:
-        r = get(LIVE_URL, timeout=30)
+        # The live copy is cached for 5 minutes; a fresh query string skips the cache.
+        r = get(f"{LIVE_URL}?t={int(time.time())}", timeout=30)
+        if getattr(r, "status_code", 200) == 404:
+            log.warning("feed: no live feed yet; starting fresh")
+            return {}
         r.raise_for_status()
         data = r.json()
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            raise ValueError("live feed is not a JSON object")
+        return data
     except Exception as exc:
-        log.warning("feed: no previous feed (%s); starting fresh", exc)
-        return {}
+        # Never deploy over 30 days of history because one fetch failed.
+        raise SystemExit(f"feed: could not read the live feed ({exc}); not deploying")
 
 
 def title_key(title):

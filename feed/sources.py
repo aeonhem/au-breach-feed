@@ -7,7 +7,7 @@ import hashlib
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote_plus
 
 import feedparser
@@ -25,8 +25,13 @@ PUBLISHERS = [(n, u, n in {"DataBreaches.net", "Infosecurity Magazine"}) for n, 
     ("SecurityBrief Australia", "https://securitybrief.com.au/feed", False),
 ]
 # Google News requests run one at a time: it answers HTTP 429 to parallel requests.
-GNEWS_QUERIES = ["(cyber attack OR hackers OR ransomware OR cyberattack) Australia",
-                 "(data breach OR scam alert OR hacked) Australia"]
+# (query, needs_au). The search is scoped to Australia already, so most results skip the AU-word check:
+# Google News gives only the headline, and many Australian headlines name no place.
+GNEWS_QUERIES = [("(cyber attack OR hackers OR ransomware OR cyberattack) Australia", False),
+                 ("(data breach OR scam alert OR hacked) Australia", False),
+                 ('("cyber incident" OR "data leak" OR extortion OR compromised OR "stolen data") Australia', False),
+                 # Cyber Daily (Australian cyber news) blocks direct RSS fetches; Google News carries it.
+                 ("cyberdaily.com.au", True)]
 GNEWS_URL = "https://news.google.com/rss/search?q={q}+when:2d&hl=en-AU&gl=AU&ceid=AU:en"
 VIDEO = [
     ("ABC News (Australia)", "https://www.youtube.com/feeds/videos.xml?channel_id=UCVgO39Bk5sMo66-6o6Spn6Q"),
@@ -34,9 +39,12 @@ VIDEO = [
 ]
 # cyber.gov.au times out from GitHub runners, so ACSC alerts and news come through Google News.
 ACSC_URL = "https://news.google.com/rss/search?q=site:cyber.gov.au+when:7d&hl=en-AU&gl=AU&ceid=AU:en"
-GOOGLE = ([(f"Google News {n}", GNEWS_URL.format(q=quote_plus(q)), "news", True)
-           for n, q in enumerate(GNEWS_QUERIES, 1)] + [("ACSC", ACSC_URL, "official", False)])
+GOOGLE = ([(f"Google News {n}", GNEWS_URL.format(q=quote_plus(q)), "news", au)
+           for n, (q, au) in enumerate(GNEWS_QUERIES, 1)] + [("ACSC", ACSC_URL, "official", False)])
 CLAIMS_URL = "https://api.ransomware.live/v2/recentvictims"
+# Australian victims only. The global list scrolls past AU victims on busy nights. Limit: 1 request a minute.
+CLAIMS_AU_URL = "https://api.ransomware.live/v2/countryvictims/AU"
+CLAIMS_DAYS = 30
 
 _TAGS = re.compile(r"<[^>]+>")
 _SPACE = re.compile(r"\s+")
@@ -100,14 +108,20 @@ def parse_feed(content, source, kind, needs_au, split_publisher=False):
     return out
 
 
-def parse_claims(rows):
+def parse_claims(rows, now=None):
+    """Leak-site claims. Two API shapes: recentvictims (victim, group) and countryvictims (post_title, group_name)."""
+    now = now or datetime.now(timezone.utc)
+    lo = (now - timedelta(days=CLAIMS_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
     out = []
     for r in rows or []:
-        if (r.get("country") or "").upper() != "AU":
+        country = (r.get("country") or "").upper()
+        site = (r.get("website") or r.get("domain") or "").strip().lower().rstrip("/")
+        if country != "AU" and not (not country and site.endswith(".au")):
             continue
-        name, group = (r.get("victim") or r.get("post_title") or "").strip(), (r.get("group") or "").strip()
+        name = (r.get("victim") or r.get("post_title") or "").strip()
+        group = (r.get("group") or r.get("group_name") or "").strip()
         when = (r.get("discovered") or r.get("attackdate") or "")[:19].replace(" ", "T")
-        if not (name and group and when):
+        if not (name and group and when) or when < lo:
             continue
         url = f"https://www.ransomware.live/group/{quote_plus(group)}#{quote_plus(name)}"
         it = make(f"{group} claims to have hit {name}", url, "ransomware.live", "claim", when + "Z")
@@ -141,12 +155,15 @@ def fetch_all(get=http_get, sleep=time.sleep):
         got, row = run((name, url, kind, needs_au, True))
         items += got
         health.append(row)
-    try:
-        r = get(CLAIMS_URL, timeout=30)
-        r.raise_for_status()
-        got = parse_claims(r.json())
-        items += got
-        health.append({"name": "ransomware.live", "kind": "claim", "ok": True, "count": len(got)})
-    except Exception as exc:
-        health.append({"name": "ransomware.live", "kind": "claim", "ok": False, "count": 0, "error": str(exc)[:120]})
+    seen = set()
+    for name, url in (("ransomware.live", CLAIMS_URL), ("ransomware.live AU", CLAIMS_AU_URL)):
+        try:
+            r = get(url, timeout=30)
+            r.raise_for_status()
+            got = [i for i in parse_claims(r.json()) if i["id"] not in seen]
+            seen.update(i["id"] for i in got)
+            items += got
+            health.append({"name": name, "kind": "claim", "ok": True, "count": len(got)})
+        except Exception as exc:
+            health.append({"name": name, "kind": "claim", "ok": False, "count": 0, "error": str(exc)[:120]})
     return items, health
